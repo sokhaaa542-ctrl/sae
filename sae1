@@ -1,0 +1,637 @@
+-- Steal an Egg | Instant TP + Smooth Return Stealer (Animated Icon UI)
+-- Note: Runtime-unverified against latest game patch; adjust path filters if workspace layout changed.
+
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+
+-- Config
+local Config = {
+    AutoStealEnabled = false,
+    InstantReturn = false,
+    TweenSpeed = 140,
+    PromptHoldZero = true,
+    BaseCFrame = nil,
+}
+
+-- Helpers
+local function getRoot()
+    local char = LocalPlayer.Character
+    return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function firePrompt(prompt)
+    if not prompt or not prompt:IsA("ProximityPrompt") then return end
+    if Config.PromptHoldZero then
+        prompt.HoldDuration = 0
+    end
+    if typeof(fireproximityprompt) == "function" then
+        fireproximityprompt(prompt)
+    else
+        prompt:InputHoldBegin()
+        task.wait(0.05)
+        prompt:InputHoldEnd()
+    end
+end
+
+local function detectBase()
+    local bestDist = math.huge
+    local root = getRoot()
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        local n = obj.Name:lower()
+        if (obj:IsA("BasePart") or obj:IsA("Model")) and (n:find("base") or n:find("nest") or n:find("deliver") or n:find("drop") or n:find("plot")) then
+            local owner = obj:GetAttribute("Owner") or obj:GetAttribute("Player")
+            if owner == LocalPlayer.Name or owner == LocalPlayer.UserId then
+                local cf = obj:IsA("Model") and obj:GetPivot() or obj.CFrame
+                Config.BaseCFrame = cf + Vector3.new(0, 4, 0)
+                return Config.BaseCFrame
+            end
+            if root then
+                local pos = obj:IsA("Model") and obj:GetPivot().Position or obj.Position
+                local d = (pos - root.Position).Magnitude
+                if d < bestDist then
+                    bestDist = d
+                    Config.BaseCFrame = CFrame.new(pos + Vector3.new(0, 4, 0))
+                end
+            end
+        end
+    end
+    return Config.BaseCFrame
+end
+
+local function findTargetEgg()
+    local root = getRoot()
+    if not root then return nil, nil end
+
+    local bestTarget, bestPrompt = nil, nil
+    local bestDist = math.huge
+
+    for _, desc in ipairs(workspace:GetDescendants()) do
+        if desc:IsA("ProximityPrompt") and desc.Enabled then
+            local parent = desc.Parent
+            local targetPart = parent and (parent:IsA("BasePart") and parent or parent:FindFirstChildWhichIsA("BasePart"))
+            if targetPart then
+                local fullName = (desc.ObjectText .. " " .. desc.ActionText .. " " .. parent.Name):lower()
+                if fullName:find("egg") or fullName:find("steal") or fullName:find("grab") or fullName:find("pick") then
+                    if not Config.BaseCFrame or (targetPart.Position - Config.BaseCFrame.Position).Magnitude > 18 then
+                        local dist = (targetPart.Position - root.Position).Magnitude
+                        if dist < bestDist then
+                            bestDist = dist
+                            bestTarget = targetPart
+                            bestPrompt = desc
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return bestTarget, bestPrompt
+end
+
+local activeTween = nil
+local function moveToCFrame(targetCF, instant)
+    local root = getRoot()
+    if not root or not targetCF then return end
+
+    if activeTween then
+        activeTween:Cancel()
+        activeTween = nil
+    end
+
+    if instant then
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.CFrame = targetCF
+        return
+    end
+
+    local dist = (targetCF.Position - root.Position).Magnitude
+    local duration = math.clamp(dist / Config.TweenSpeed, 0.08, 3.5)
+
+    root.Anchored = true
+    local tween = TweenService:Create(
+        root,
+        TweenInfo.new(duration, Enum.EasingStyle.Linear),
+        { CFrame = targetCF }
+    )
+    activeTween = tween
+    tween:Play()
+    tween.Completed:Wait()
+    if root then
+        root.Anchored = false
+        root.AssemblyLinearVelocity = Vector3.zero
+    end
+end
+
+-- Forward-declared status updater for UI feedback
+local setStatus = function() end
+
+local busy = false
+local function runStealCycle()
+    if busy then return end
+    busy = true
+    setStatus("Stealing...", Color3.fromRGB(250, 190, 75))
+
+    local ok, err = pcall(function()
+        local root = getRoot()
+        if not root then return end
+
+        local returnCF = Config.BaseCFrame or detectBase() or root.CFrame
+        local targetPart, prompt = findTargetEgg()
+        if not targetPart or not prompt then
+            setStatus("No egg found", Color3.fromRGB(235, 95, 95))
+            task.delay(1.1, function()
+                if not busy then
+                    setStatus(Config.AutoStealEnabled and "Auto Active" or "Idle", Config.AutoStealEnabled and Color3.fromRGB(72, 215, 145) or Color3.fromRGB(130, 140, 160))
+                end
+            end)
+            return
+        end
+
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.CFrame = targetPart.CFrame + Vector3.new(0, 3, 0)
+        task.wait(0.08)
+
+        firePrompt(prompt)
+        task.wait(0.12)
+
+        moveToCFrame(returnCF, Config.InstantReturn)
+        setStatus("Delivered", Color3.fromRGB(72, 215, 145))
+    end)
+
+    local root = getRoot()
+    if root and root.Anchored then
+        root.Anchored = false
+    end
+    busy = false
+    if not ok then
+        warn("[SAE Steal] Error:", err)
+        setStatus("Error", Color3.fromRGB(235, 95, 95))
+    end
+end
+
+task.spawn(function()
+    while true do
+        if Config.AutoStealEnabled then
+            runStealCycle()
+        end
+        task.wait(0.25)
+    end
+end)
+
+-- ============================================================================
+-- POLISHED ANIMATED UI
+-- ============================================================================
+
+local guiParent = (typeof(gethui) == "function" and gethui()) or CoreGui
+local old = guiParent:FindFirstChild("SAE_StealUI")
+if old then old:Destroy() end
+
+local Palette = {
+    Bg        = Color3.fromRGB(17, 19, 24),
+    Surface   = Color3.fromRGB(25, 28, 36),
+    Hover     = Color3.fromRGB(33, 37, 48),
+    Stroke    = Color3.fromRGB(48, 54, 68),
+    Accent    = Color3.fromRGB(92, 132, 255),
+    AccentDim = Color3.fromRGB(54, 78, 155),
+    Success   = Color3.fromRGB(64, 200, 134),
+    Text      = Color3.fromRGB(238, 241, 248),
+    SubText   = Color3.fromRGB(142, 150, 168),
+    PillOff   = Color3.fromRGB(44, 49, 62),
+}
+
+local function tween(obj, info, props)
+    local t = TweenService:Create(obj, info, props)
+    t:Play()
+    return t
+end
+
+local TI_Fast   = TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+local TI_Smooth = TweenInfo.new(0.26, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+local TI_Spring = TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "SAE_StealUI"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = guiParent
+
+-- Main Card
+local Main = Instance.new("Frame")
+Main.Name = "Main"
+Main.Size = UDim2.new(0, 244, 0, 232)
+Main.Position = UDim2.new(0.03, 0, 0.34, 0)
+Main.BackgroundColor3 = Palette.Bg
+Main.BackgroundTransparency = 0.04
+Main.BorderSizePixel = 0
+Main.ClipsDescendants = true
+Main.Parent = ScreenGui
+
+local MainCorner = Instance.new("UICorner", Main)
+MainCorner.CornerRadius = UDim.new(0, 12)
+
+local MainStroke = Instance.new("UIStroke", Main)
+MainStroke.Color = Palette.Stroke
+MainStroke.Thickness = 1
+MainStroke.Transparency = 0.25
+
+local MainScale = Instance.new("UIScale", Main)
+MainScale.Scale = 0.88
+
+-- Entrance animation
+tween(MainScale, TI_Spring, { Scale = 1 })
+
+-- Subtle top gradient sheen
+local TopGrad = Instance.new("UIGradient", Main)
+TopGrad.Rotation = 90
+TopGrad.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
+    ColorSequenceKeypoint.new(0.35, Color3.fromRGB(235, 238, 245)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(215, 220, 230)),
+})
+
+-- Header (Draggable)
+local Header = Instance.new("Frame")
+Header.Name = "Header"
+Header.Size = UDim2.new(1, 0, 0, 38)
+Header.BackgroundTransparency = 1
+Header.Parent = Main
+
+-- Small Icon Badge in Header
+local LogoBadge = Instance.new("Frame")
+LogoBadge.Size = UDim2.new(0, 22, 0, 22)
+LogoBadge.Position = UDim2.new(0, 11, 0.5, -11)
+LogoBadge.BackgroundColor3 = Palette.Accent
+LogoBadge.BackgroundTransparency = 0.82
+LogoBadge.Parent = Header
+Instance.new("UICorner", LogoBadge).CornerRadius = UDim.new(0, 6)
+
+local LogoStroke = Instance.new("UIStroke", LogoBadge)
+LogoStroke.Color = Palette.Accent
+LogoStroke.Thickness = 1
+LogoStroke.Transparency = 0.45
+
+local LogoIcon = Instance.new("ImageLabel")
+LogoIcon.Size = UDim2.new(0, 13, 0, 13)
+LogoIcon.Position = UDim2.new(0.5, -6.5, 0.5, -6.5)
+LogoIcon.BackgroundTransparency = 1
+LogoIcon.Image = "rbxassetid://10723407389" -- Sparkle / Egg icon
+LogoIcon.ImageColor3 = Palette.Accent
+LogoIcon.Parent = LogoBadge
+
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, -95, 1, 0)
+Title.Position = UDim2.new(0, 40, 0, 0)
+Title.BackgroundTransparency = 1
+Title.Text = "Steal An Egg"
+Title.TextColor3 = Palette.Text
+Title.Font = Enum.Font.GothamBold
+Title.TextSize = 13
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.Parent = Header
+
+-- Minimize Button
+local MinBtn = Instance.new("TextButton")
+MinBtn.Size = UDim2.new(0, 22, 0, 22)
+MinBtn.Position = UDim2.new(1, -54, 0.5, -11)
+MinBtn.BackgroundColor3 = Palette.Surface
+MinBtn.Text = "–"
+MinBtn.TextColor3 = Palette.SubText
+MinBtn.Font = Enum.Font.GothamBold
+MinBtn.TextSize = 13
+MinBtn.AutoButtonColor = false
+MinBtn.Parent = Header
+Instance.new("UICorner", MinBtn).CornerRadius = UDim.new(0, 6)
+
+-- Close Button
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Size = UDim2.new(0, 22, 0, 22)
+CloseBtn.Position = UDim2.new(1, -28, 0.5, -11)
+CloseBtn.BackgroundColor3 = Palette.Surface
+CloseBtn.Text = "×"
+CloseBtn.TextColor3 = Palette.SubText
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 14
+CloseBtn.AutoButtonColor = false
+CloseBtn.Parent = Header
+Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 6)
+
+-- Divider
+local Divider = Instance.new("Frame")
+Divider.Size = UDim2.new(1, -22, 0, 1)
+Divider.Position = UDim2.new(0, 11, 0, 38)
+Divider.BackgroundColor3 = Palette.Stroke
+Divider.BackgroundTransparency = 0.45
+Divider.BorderSizePixel = 0
+Divider.Parent = Main
+
+-- Status Bar
+local StatusBar = Instance.new("Frame")
+StatusBar.Size = UDim2.new(1, -22, 0, 22)
+StatusBar.Position = UDim2.new(0, 11, 0, 44)
+StatusBar.BackgroundColor3 = Palette.Surface
+StatusBar.BackgroundTransparency = 0.35
+StatusBar.Parent = Main
+Instance.new("UICorner", StatusBar).CornerRadius = UDim.new(0, 6)
+
+local StatusDot = Instance.new("Frame")
+StatusDot.Size = UDim2.new(0, 6, 0, 6)
+StatusDot.Position = UDim2.new(0, 8, 0.5, -3)
+StatusDot.BackgroundColor3 = Palette.SubText
+StatusDot.Parent = StatusBar
+Instance.new("UICorner", StatusDot).CornerRadius = UDim.new(1, 0)
+
+local StatusLabel = Instance.new("TextLabel")
+StatusLabel.Size = UDim2.new(1, -24, 1, 0)
+StatusLabel.Position = UDim2.new(0, 20, 0, 0)
+StatusLabel.BackgroundTransparency = 1
+StatusLabel.Text = "Idle • Ready"
+StatusLabel.TextColor3 = Palette.SubText
+StatusLabel.Font = Enum.Font.GothamMedium
+StatusLabel.TextSize = 11
+StatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+StatusLabel.Parent = StatusBar
+
+setStatus = function(text, color)
+    StatusLabel.Text = text
+    tween(StatusDot, TI_Fast, { BackgroundColor3 = color })
+    tween(StatusLabel, TI_Fast, { TextColor3 = color })
+end
+
+-- Content Container
+local Content = Instance.new("Frame")
+Content.Size = UDim2.new(1, -22, 1, -76)
+Content.Position = UDim2.new(0, 11, 0, 72)
+Content.BackgroundTransparency = 1
+Content.Parent = Main
+
+local ListLayout = Instance.new("UIListLayout", Content)
+ListLayout.Padding = UDim.new(0, 7)
+ListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+-- Helper: Action Button with Left Icon + Ripple/Press Animation
+local function createActionRow(order, iconId, labelText, accentTint, onClick)
+    local Btn = Instance.new("TextButton")
+    Btn.LayoutOrder = order
+    Btn.Size = UDim2.new(1, 0, 0, 34)
+    Btn.BackgroundColor3 = Palette.Surface
+    Btn.Text = ""
+    Btn.AutoButtonColor = false
+    Btn.Parent = Content
+    Instance.new("UICorner", Btn).CornerRadius = UDim.new(0, 8)
+
+    local Stroke = Instance.new("UIStroke", Btn)
+    Stroke.Color = Palette.Stroke
+    Stroke.Thickness = 1
+    Stroke.Transparency = 0.45
+
+    local IconWrap = Instance.new("Frame")
+    IconWrap.Size = UDim2.new(0, 22, 0, 22)
+    IconWrap.Position = UDim2.new(0, 7, 0.5, -11)
+    IconWrap.BackgroundColor3 = accentTint
+    IconWrap.BackgroundTransparency = 0.85
+    IconWrap.Parent = Btn
+    Instance.new("UICorner", IconWrap).CornerRadius = UDim.new(0, 6)
+
+    local Icon = Instance.new("ImageLabel")
+    Icon.Size = UDim2.new(0, 13, 0, 13)
+    Icon.Position = UDim2.new(0.5, -6.5, 0.5, -6.5)
+    Icon.BackgroundTransparency = 1
+    Icon.Image = iconId
+    Icon.ImageColor3 = accentTint
+    Icon.Parent = IconWrap
+
+    local Label = Instance.new("TextLabel")
+    Label.Size = UDim2.new(1, -44, 1, 0)
+    Label.Position = UDim2.new(0, 36, 0, 0)
+    Label.BackgroundTransparency = 1
+    Label.Text = labelText
+    Label.TextColor3 = Palette.Text
+    Label.Font = Enum.Font.GothamSemibold
+    Label.TextSize = 12
+    Label.TextXAlignment = Enum.TextXAlignment.Left
+    Label.Parent = Btn
+
+    local Scale = Instance.new("UIScale", Btn)
+    Scale.Scale = 1
+
+    Btn.MouseEnter:Connect(function()
+        tween(Btn, TI_Fast, { BackgroundColor3 = Palette.Hover })
+        tween(Stroke, TI_Fast, { Color = accentTint, Transparency = 0.35 })
+    end)
+
+    Btn.MouseLeave:Connect(function()
+        tween(Btn, TI_Fast, { BackgroundColor3 = Palette.Surface })
+        tween(Stroke, TI_Fast, { Color = Palette.Stroke, Transparency = 0.45 })
+        tween(Scale, TI_Fast, { Scale = 1 })
+    end)
+
+    Btn.MouseButton1Down:Connect(function()
+        tween(Scale, TI_Fast, { Scale = 0.96 })
+    end)
+
+    Btn.MouseButton1Up:Connect(function()
+        tween(Scale, TI_Spring, { Scale = 1 })
+    end)
+
+    Btn.MouseButton1Click:Connect(function()
+        onClick(Label, Icon)
+    end)
+
+    return Btn, Label
+end
+
+-- Helper: Animated Pill Toggle Switch Row
+local function createToggleRow(order, iconId, labelText, subText, accentTint, initialState, onToggle)
+    local Row = Instance.new("TextButton")
+    Row.LayoutOrder = order
+    Row.Size = UDim2.new(1, 0, 0, 36)
+    Row.BackgroundColor3 = Palette.Surface
+    Row.Text = ""
+    Row.AutoButtonColor = false
+    Row.Parent = Content
+    Instance.new("UICorner", Row).CornerRadius = UDim.new(0, 8)
+
+    local Stroke = Instance.new("UIStroke", Row)
+    Stroke.Color = Palette.Stroke
+    Stroke.Thickness = 1
+    Stroke.Transparency = 0.45
+
+    local IconWrap = Instance.new("Frame")
+    IconWrap.Size = UDim2.new(0, 22, 0, 22)
+    IconWrap.Position = UDim2.new(0, 7, 0.5, -11)
+    IconWrap.BackgroundColor3 = accentTint
+    IconWrap.BackgroundTransparency = 0.85
+    IconWrap.Parent = Row
+    Instance.new("UICorner", IconWrap).CornerRadius = UDim.new(0, 6)
+
+    local Icon = Instance.new("ImageLabel")
+    Icon.Size = UDim2.new(0, 13, 0, 13)
+    Icon.Position = UDim2.new(0.5, -6.5, 0.5, -6.5)
+    Icon.BackgroundTransparency = 1
+    Icon.Image = iconId
+    Icon.ImageColor3 = accentTint
+    Icon.Parent = IconWrap
+
+    local TitleLbl = Instance.new("TextLabel")
+    TitleLbl.Size = UDim2.new(1, -82, 0, 16)
+    TitleLbl.Position = UDim2.new(0, 36, 0, 4)
+    TitleLbl.BackgroundTransparency = 1
+    TitleLbl.Text = labelText
+    TitleLbl.TextColor3 = Palette.Text
+    TitleLbl.Font = Enum.Font.GothamSemibold
+    TitleLbl.TextSize = 11.5
+    TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+    TitleLbl.Parent = Row
+
+    local SubLbl = Instance.new("TextLabel")
+    SubLbl.Size = UDim2.new(1, -82, 0, 13)
+    SubLbl.Position = UDim2.new(0, 36, 0, 19)
+    SubLbl.BackgroundTransparency = 1
+    SubLbl.Text = subText
+    SubLbl.TextColor3 = Palette.SubText
+    SubLbl.Font = Enum.Font.Gotham
+    SubLbl.TextSize = 10
+    SubLbl.TextXAlignment = Enum.TextXAlignment.Left
+    SubLbl.Parent = Row
+
+    -- Pill Track
+    local Pill = Instance.new("Frame")
+    Pill.Size = UDim2.new(0, 34, 0, 18)
+    Pill.Position = UDim2.new(1, -42, 0.5, -9)
+    Pill.BackgroundColor3 = initialState and accentTint or Palette.PillOff
+    Pill.Parent = Row
+    Instance.new("UICorner", Pill).CornerRadius = UDim.new(1, 0)
+
+    local Knob = Instance.new("Frame")
+    Knob.Size = UDim2.new(0, 12, 0, 12)
+    Knob.Position = initialState and UDim2.new(1, -15, 0.5, -6) or UDim2.new(0, 3, 0.5, -6)
+    Knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    Knob.Parent = Pill
+    Instance.new("UICorner", Knob).CornerRadius = UDim.new(1, 0)
+
+    local state = initialState
+    local function updateVisual()
+        tween(Pill, TI_Smooth, { BackgroundColor3 = state and accentTint or Palette.PillOff })
+        tween(Knob, TI_Spring, { Position = state and UDim2.new(1, -15, 0.5, -6) or UDim2.new(0, 3, 0.5, -6) })
+        tween(Stroke, TI_Fast, { Color = state and accentTint or Palette.Stroke, Transparency = state and 0.35 or 0.45 })
+    end
+
+    Row.MouseEnter:Connect(function()
+        tween(Row, TI_Fast, { BackgroundColor3 = Palette.Hover })
+    end)
+
+    Row.MouseLeave:Connect(function()
+        tween(Row, TI_Fast, { BackgroundColor3 = Palette.Surface })
+    end)
+
+    Row.MouseButton1Click:Connect(function()
+        state = not state
+        updateVisual()
+        onToggle(state, SubLbl)
+    end)
+
+    return Row
+end
+
+-- Build Rows with Lucide/Feather Roblox Asset Icons
+createActionRow(
+    1,
+    "rbxassetid://10734886202", -- MapPin / Anchor icon
+    "Lock Base Return Pos",
+    Color3.fromRGB(92, 168, 255),
+    function(lbl)
+        local root = getRoot()
+        if root then
+            Config.BaseCFrame = root.CFrame
+            lbl.Text = "Base Position Locked"
+            setStatus("Base locked", Palette.Success)
+            task.delay(1.3, function()
+                lbl.Text = "Lock Base Return Pos"
+            end)
+        end
+    end
+)
+
+createActionRow(
+    2,
+    "rbxassetid://10747384394", -- Zap / Instant TP icon
+    "Instant TP Steal (Once)",
+    Color3.fromRGB(250, 184, 72),
+    function()
+        task.spawn(runStealCycle)
+    end
+)
+
+createToggleRow(
+    3,
+    "rbxassetid://10734934585", -- Repeat / Loop icon
+    "Auto TP Steal",
+    "Loop nearest egg",
+    Palette.Success,
+    Config.AutoStealEnabled,
+    function(enabled, sub)
+        Config.AutoStealEnabled = enabled
+        sub.Text = enabled and "Scanning & stealing..." or "Loop nearest egg"
+        setStatus(enabled and "Auto Active" or "Idle • Ready", enabled and Palette.Success or Palette.SubText)
+    end
+)
+
+createToggleRow(
+    4,
+    "rbxassetid://10723346959", -- Feather / Smooth Path icon
+    "Instant CFrame Return",
+    "Off = Smooth Tween bypass",
+    Color3.fromRGB(168, 118, 255),
+    Config.InstantReturn,
+    function(enabled, sub)
+        Config.InstantReturn = enabled
+        sub.Text = enabled and "On = Direct CFrame snap" or "Off = Smooth Tween bypass"
+    end
+)
+
+-- Smooth Dragging
+local dragging, dragStart, startPos = false, nil, nil
+Header.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = Main.Position
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        local delta = input.Position - dragStart
+        tween(Main, TweenInfo.new(0.06, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        })
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = false
+    end
+end)
+
+-- Minimize & Close Animations
+local minimized = false
+MinBtn.MouseButton1Click:Connect(function()
+    minimized = not minimized
+    MinBtn.Text = minimized and "+" or "–"
+    tween(Main, TI_Smooth, {
+        Size = minimized and UDim2.new(0, 244, 0, 38) or UDim2.new(0, 244, 0, 232)
+    })
+end)
+
+CloseBtn.MouseButton1Click:Connect(function()
+    Config.AutoStealEnabled = false
+    local t = tween(MainScale, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = 0.85 })
+    tween(Main, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { BackgroundTransparency = 1 })
+    t.Completed:Wait()
+    ScreenGui:Destroy()
+end)
